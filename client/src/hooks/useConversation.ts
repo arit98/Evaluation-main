@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, errorMessage } from '~/lib/api';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket, useSocketEvent } from '~/context/SocketContext';
-import type { Message, MessageStatus } from '~/types';
+import type { Message, MessageStatus, Reaction } from '~/types';
 import { makeMessageId, mergeMessages } from '~/utils/messages';
 import { toast } from 'sonner';
 
 const SEND_TIMEOUT_MS = 10_000;
 
-type Pending = { text: string };
+type Pending = { text: string; type?: 'text' | 'sticker' };
 
 /**
  * Everything about one open conversation: its messages, sending (optimistic, with retry), ticks, typing.
@@ -99,6 +99,21 @@ export const useConversation = (chatId: string) => {
 		setMessages((prev) => mergeMessages(prev, prev.filter((m) => e.messageIds.includes(m._id)).map((m) => ({ ...m, status: e.status }))));
 	});
 
+	useSocketEvent<{ chatId: string; messageId: string; reactions: Reaction[] }>('message_reaction', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, reactions: e.reactions } : m)));
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; content: string; editedAt: string }>('message_edited', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, content: e.content, editedAt: e.editedAt } : m)));
+	});
+
+	useSocketEvent<{ chatId: string; messageId: string; deletedAt: string }>('message_deleted', (e) => {
+		if (e.chatId !== chatId) return;
+		setMessages((prev) => prev.map((m) => (m._id === e.messageId ? { ...m, content: '', attachments: [], deletedAt: e.deletedAt } : m)));
+	});
+
 	useSocketEvent<{ chatId: string; senderId: string }>('typing', (e) => {
 		if (e.chatId !== chatId || e.senderId === me) return;
 		setPartnerTyping(true);
@@ -109,9 +124,9 @@ export const useConversation = (chatId: string) => {
 	useEffect(() => () => clearTimeout(typingTimer.current), []);
 
 	const emitText = useCallback(
-		(id: string, text: string) => {
+		(id: string, text: string, type: 'text' | 'sticker' = 'text') => {
 			if (!socket) return setStatus(id, 'failed');
-			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id }, (err: Error | null, res?: { ok: boolean }) => {
+			socket.timeout(SEND_TIMEOUT_MS).emit('newMessage', { chatId, message: text, _id: id, type }, (err: Error | null, res?: { ok: boolean }) => {
 				if (err || !res?.ok) setStatus(id, 'failed', ['sending']);
 			});
 		},
@@ -151,13 +166,13 @@ export const useConversation = (chatId: string) => {
 	);
 
 	const send = useCallback(
-		(text: string) => {
+		(text: string, type: 'text' | 'sticker' = 'text') => {
 			const content = text.trim();
 			if (!content) return;
 			const id = makeMessageId();
-			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, status: 'sending', createdAt: new Date().toISOString() }]));
-			pending.current.set(id, { text: content });
-			emitText(id, content);
+			setMessages((prev) => mergeMessages(prev, [{ _id: id, chat: chatId, sender: me, content, type, status: 'sending', createdAt: new Date().toISOString() }]));
+			pending.current.set(id, { text: content, type });
+			emitText(id, content, type);
 			clearTimeout(typingTimer.current);
 			socket?.emit('stopTyping', { chatId });
 		},
@@ -169,7 +184,7 @@ export const useConversation = (chatId: string) => {
 			const p = pending.current.get(id);
 			if (!p) return;
 			setStatus(id, 'sending');
-			emitText(id, p.text);
+			emitText(id, p.text, p.type);
 		},
 		[setStatus, emitText]
 	);
@@ -191,5 +206,49 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const react = useCallback(
+		(messageId: string, emoji: string) => {
+			if (!socket || !me) return;
+			// Optimistic toggle
+			setMessages((prev) =>
+				prev.map((m) => {
+					if (m._id !== messageId) return m;
+					const existing = (m.reactions || []).find((r) => r.user === me);
+					const remaining = (m.reactions || []).filter((r) => r.user !== me);
+					if (emoji && (!existing || existing.emoji !== emoji)) {
+						remaining.push({ user: me, emoji });
+					}
+					return { ...m, reactions: remaining };
+				})
+			);
+			socket.emit('react_message', { messageId, emoji }, (res?: { ok: boolean; error?: string }) => {
+				if (res && !res.ok) toast.error(res.error || 'Could not update reaction');
+			});
+		},
+		[socket, me]
+	);
+
+	const editMessage = useCallback(
+		(messageId: string, content: string) => {
+			if (!socket || !me) return;
+			const clean = content.trim();
+			if (!clean) return;
+			socket.emit('edit_message', { messageId, content: clean }, (res?: { ok: boolean; error?: string }) => {
+				if (res && !res.ok) toast.error(res.error || 'Could not edit message');
+			});
+		},
+		[socket, me]
+	);
+
+	const deleteMessage = useCallback(
+		(messageId: string) => {
+			if (!socket || !me) return;
+			socket.emit('delete_message', { messageId }, (res?: { ok: boolean; error?: string }) => {
+				if (res && !res.ok) toast.error(res.error || 'Could not delete message');
+			});
+		},
+		[socket, me]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react, editMessage, deleteMessage };
 };

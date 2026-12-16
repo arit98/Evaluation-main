@@ -136,3 +136,35 @@ test('attachments: upload, share, and refuse a file a browser could run', async 
 test('a socket without a valid token is refused', async () => {
 	await assert.rejects(t.socketFor('not-a-token'));
 });
+
+test('message reactions: add, change, remove, persist on reload, and refuse outsiders', async () => {
+	const [a, b, catSock] = [await t.socketFor(ann.token), await t.socketFor(bob.token), await t.socketFor(cat.token)];
+	const list = (await t.api('GET', `/messages/${chatId}`, { token: ann.token })).body;
+	const targetId = list.messages[list.messages.length - 1]._id;
+
+	// Add reaction
+	const addedForB = t.waitFor(b, 'message_reaction');
+	const addRes = await new Promise((resolve) => a.emit('react_message', { messageId: targetId, emoji: '👍' }, resolve));
+	assert.equal(addRes.ok, true);
+	assert.deepEqual(addRes.reactions, [{ user: ann.user._id, emoji: '👍' }]);
+	assert.deepEqual(await addedForB, { chatId, messageId: targetId, reactions: [{ user: ann.user._id, emoji: '👍' }] });
+
+	// Change reaction
+	const changedForA = t.waitFor(a, 'message_reaction');
+	await new Promise((resolve) => a.emit('react_message', { messageId: targetId, emoji: '❤️' }, resolve));
+	assert.deepEqual((await changedForA).reactions, [{ user: ann.user._id, emoji: '❤️' }]);
+
+	// Persists on reload
+	const reloaded = (await t.api('GET', `/messages/${chatId}`, { token: bob.token })).body;
+	const reloadedMsg = reloaded.messages.find((m) => m._id === targetId);
+	assert.deepEqual(reloadedMsg.reactions, [{ user: ann.user._id, emoji: '❤️' }]);
+
+	// Remove reaction by clicking the same emoji again
+	const removedForB = t.waitFor(b, 'message_reaction');
+	await new Promise((resolve) => a.emit('react_message', { messageId: targetId, emoji: '❤️' }, resolve));
+	assert.deepEqual((await removedForB).reactions, []);
+
+	// Outsider cannot react
+	const outsiderRes = await new Promise((resolve) => catSock.emit('react_message', { messageId: targetId, emoji: '😂' }, resolve));
+	assert.equal(outsiderRes.ok, false);
+});

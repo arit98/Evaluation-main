@@ -1,4 +1,4 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
+import { Check, CheckCheck, Clock, LoaderCircle, Pencil, SmilePlus, Sticker, Trash2 } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
@@ -20,13 +20,20 @@ import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
+const REACTION_EMOJIS = ['👍', '❤️', '😂', '😮', '😢', '🙏'];
+const STICKERS = ['🎉', '🔥', '💯', '🚀', '🥳', '🤩', '🫶', '🙏', '✨', '😎', '🤯', '💖'];
 
 /** One open chat: header, messages, typing bar, and the message box with attachments and voice notes */
 export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, react, editMessage, deleteMessage } = useConversation(chat._id);
+	const [activeReactionMsgId, setActiveReactionMsgId] = useState<string | null>(null);
+	const [editingMsgId, setEditingMsgId] = useState<string | null>(null);
+	const [editingText, setEditingText] = useState('');
+	const [showStickers, setShowStickers] = useState(false);
+	const longPressTimer = useRef<ReturnType<typeof setTimeout>>();
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
@@ -163,28 +170,36 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	// Stop the microphone if the page closes mid-recording
 	useEffect(() => () => releaseMicrophone(), []);
 
-	// ---- Files: picked from the menu (sent at once) or pasted (staged until Send) ----
+	// ---- Files: picked from the menu or pasted (staged until Send) ----
 	const [stagedFiles, setStagedFiles] = useState<{ id: string; file: File; preview: string | null }[]>([]);
 
-	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, key: string) => {
+	const stageFiles = (files: File[]) => {
+		if (files.length === 0) return;
+		const room = Math.max(0, MAX_STAGED - stagedFiles.length);
+		if (files.length > room) toast.info(`You can send up to ${MAX_STAGED} files at a time.`);
+		const added = files.slice(0, room).map((file) => {
+			const hasPreview = file.type.startsWith('image/') || file.type.startsWith('video/') || file.type.startsWith('audio/');
+			return {
+				id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+				file,
+				preview: hasPreview ? URL.createObjectURL(file) : null,
+			};
+		});
+		if (added.length) setStagedFiles((prev) => [...prev, ...added]);
+		messageInputRef.current?.focus();
+	};
+
+	const fileChangeHandler = (e: React.ChangeEvent<HTMLInputElement>, _key: string) => {
 		const files = e.target?.files ? Array.from(e.target.files) : [];
 		e.target.value = '';
-		sendFiles(files, key);
+		stageFiles(files);
 	};
 
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 		const files = Array.from(e.clipboardData?.files || []);
 		if (files.length === 0) return;
 		e.preventDefault();
-		const room = Math.max(0, MAX_STAGED - stagedFiles.length);
-		if (files.length > room) toast.info(`You can send up to ${MAX_STAGED} files at a time.`);
-		const added = files.slice(0, room).map((file) => ({
-			id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-			file,
-			preview: file.type.startsWith('image/') ? URL.createObjectURL(file) : null,
-		}));
-		if (added.length) setStagedFiles((prev) => [...prev, ...added]);
-		messageInputRef.current?.focus();
+		stageFiles(files);
 	};
 
 	const removeStagedFile = (id: string) => {
@@ -281,15 +296,38 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
 							const showTail = !continuesGroup;
+							const reactionGroups = (msg.reactions || []).reduce<Record<string, { count: number; mine: boolean }>>((acc, r) => {
+								const cur = acc[r.emoji] || { count: 0, mine: false };
+								acc[r.emoji] = { count: cur.count + 1, mine: cur.mine || r.user === user?._id };
+								return acc;
+							}, {});
+							const reactionEntries = Object.entries(reactionGroups);
+							const pickerOpen = activeReactionMsgId === msg._id;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
+								<div
+									className={`group flex flex-col ${isUserMessage ? 'items-end' : 'items-start'} ${continuesGroup ? '!mt-1' : ''}`}
+									key={msg._id}
+									onMouseLeave={() => pickerOpen && setActiveReactionMsgId(null)}
+								>
+									<div className={`relative flex items-center gap-1.5 ${isUserMessage ? 'flex-row-reverse' : 'flex-row'}`}>
+										<div
+											onTouchStart={() => {
+												if (msg.status === 'sending' || msg.status === 'failed') return;
+												longPressTimer.current = setTimeout(() => setActiveReactionMsgId(msg._id), 450);
+											}}
+											onTouchEnd={() => clearTimeout(longPressTimer.current)}
+											onTouchMove={() => clearTimeout(longPressTimer.current)}
+											className={
+												msg.type === 'sticker'
+													? 'relative px-1 py-1'
+													: `relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
+															isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
+														} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`
+											}
+										>
 										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
 										{showTail &&
+											msg.type !== 'sticker' &&
 											(isUserMessage ? (
 												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
 													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
@@ -301,14 +339,45 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
 												</svg>
 											))}
-										{msg.attachments?.map((attachment, index) => (
+										{!msg.deletedAt && msg.attachments?.map((attachment, index) => (
 											<div className='mb-2 max-w-[100%]' key={index}>
 												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
 											</div>
 										))}
 										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
+										{msg.deletedAt ? (
+											<p className='text-sm italic text-gray-500'>This message was deleted</p>
+										) : editingMsgId === msg._id ? (
+											<form
+												onSubmit={(e) => {
+													e.preventDefault();
+													if (editingText.trim()) editMessage(msg._id, editingText);
+													setEditingMsgId(null);
+												}}
+												className='flex items-center gap-1.5'
+											>
+												<input
+													type='text'
+													autoFocus
+													value={editingText}
+													onChange={(e) => setEditingText(e.target.value)}
+													onKeyDown={(e) => e.key === 'Escape' && setEditingMsgId(null)}
+													className='min-w-[160px] rounded border border-purple-300 bg-white/80 px-2 py-1 text-sm text-gray-900 outline-none'
+												/>
+												<button type='submit' className='rounded bg-[#641368] px-2 py-1 text-xs font-medium text-white'>
+													Save
+												</button>
+												<button type='button' onClick={() => setEditingMsgId(null)} className='px-1.5 py-1 text-xs text-gray-500'>
+													Cancel
+												</button>
+											</form>
+										) : msg.type === 'sticker' ? (
+											<div className='select-none text-6xl leading-none'>{msg.content.trim()}</div>
+										) : (
+											msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />
+										)}
 										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
+											{msg.editedAt && !msg.deletedAt && <span className='italic'>edited</span>}
 											<span>{formatClock(msg.createdAt)}</span>
 											{isUserMessage && (
 												<span>
@@ -325,6 +394,84 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 											)}
 										</p>
 									</div>
+									{!msg.deletedAt && msg.status !== 'sending' && msg.status !== 'failed' && (
+										<div className='relative flex items-center gap-0.5'>
+											{isUserMessage && msg.type !== 'sticker' && msg.content && (
+												<button
+													type='button'
+													aria-label='Edit message'
+													onClick={() => {
+														setEditingMsgId(msg._id);
+														setEditingText(msg.content);
+													}}
+													className='rounded-full p-1 text-gray-400 opacity-0 transition-opacity hover:bg-gray-200/70 hover:text-gray-700 group-hover:opacity-100 focus:opacity-100'
+												>
+													<Pencil className='h-3.5 w-3.5' />
+												</button>
+											)}
+											{isUserMessage && (
+												<button
+													type='button'
+													aria-label='Delete message'
+													onClick={() => deleteMessage(msg._id)}
+													className='rounded-full p-1 text-gray-400 opacity-0 transition-opacity hover:bg-gray-200/70 hover:text-red-500 group-hover:opacity-100 focus:opacity-100'
+												>
+													<Trash2 className='h-3.5 w-3.5' />
+												</button>
+											)}
+											<button
+												type='button'
+												aria-label='React to message'
+												onClick={() => setActiveReactionMsgId(pickerOpen ? null : msg._id)}
+												className={`rounded-full p-1 text-gray-400 transition-opacity hover:bg-gray-200/70 hover:text-gray-700 ${
+													pickerOpen ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'
+												}`}
+											>
+												<SmilePlus className='h-4 w-4' />
+											</button>
+											{pickerOpen && (
+												<div
+													className={`absolute bottom-full z-20 mb-1 flex items-center gap-1 rounded-full border border-gray-200 bg-white px-2 py-1 shadow-md ${
+														isUserMessage ? 'right-0' : 'left-0'
+													}`}
+												>
+													{REACTION_EMOJIS.map((emoji) => (
+														<button
+															key={emoji}
+															type='button'
+															onClick={() => {
+																react(msg._id, emoji);
+																setActiveReactionMsgId(null);
+															}}
+															className='rounded-full p-1 text-base leading-none transition-transform hover:scale-125'
+														>
+															{emoji}
+														</button>
+													))}
+												</div>
+											)}
+										</div>
+									)}
+									</div>
+									{reactionEntries.length > 0 && (
+										<div className='mt-1 flex flex-wrap gap-1'>
+											{reactionEntries.map(([emoji, info]) => (
+												<button
+													key={emoji}
+													type='button'
+													onClick={() => react(msg._id, emoji)}
+													className={`flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs shadow-sm transition-colors ${
+														info.mine
+															? 'border-[#641368]/40 bg-[#FFE1FE] text-[#641368]'
+															: 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+													}`}
+												>
+													<span>{emoji}</span>
+													{info.count > 1 && <span className='font-medium'>{info.count}</span>}
+												</button>
+											))}
+										</div>
+									)}
 								</div>
 							);
 						})}
@@ -371,18 +518,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 				<input type='file' multiple accept='video/*' style={{ display: 'none' }} onChange={(e) => fileChangeHandler(e, 'Videos')} ref={videoRef} />
 				{stagedFiles.length > 0 && (
 					<div className='mb-2 flex gap-2 overflow-x-auto px-1 pb-1'>
-						{stagedFiles.map(({ id, file, preview }) => (
-							<div key={id} className='relative flex h-20 w-20 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg border border-purple-100 bg-purple-50'>
-								{preview ? (
-									<img src={preview} alt={file.name || 'Pasted image'} className='h-full w-full object-cover' />
-								) : (
-									<span className='line-clamp-3 break-all px-1.5 text-center text-[10px] text-gray-700'>{file.name || 'File'}</span>
-								)}
-								<button type='button' aria-label='Remove' onClick={() => removeStagedFile(id)} className='absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-xs text-white hover:bg-black/80'>
-									×
-								</button>
-							</div>
-						))}
+						{stagedFiles.map(({ id, file, preview }) => {
+							const isImage = preview && file.type.startsWith('image/');
+							const isVideo = preview && file.type.startsWith('video/');
+							const isAudio = preview && file.type.startsWith('audio/');
+							return (
+								<div
+									key={id}
+									className={`relative flex h-20 flex-shrink-0 items-center justify-center overflow-hidden rounded-lg border border-purple-100 bg-purple-50 ${
+										isAudio ? 'w-56 px-2' : isVideo ? 'w-28' : 'w-20'
+									}`}
+								>
+									{isImage ? (
+										<img src={preview} alt={file.name || 'Image preview'} className='h-full w-full object-cover' />
+									) : isVideo ? (
+										<video src={preview} controls muted playsInline className='h-full w-full object-cover' />
+									) : isAudio ? (
+										<div className='flex w-full flex-col gap-1 pr-4'>
+											<span className='truncate text-[10px] font-medium text-gray-700'>{file.name || 'Audio'}</span>
+											<audio src={preview} controls className='h-8 w-full' />
+										</div>
+									) : (
+										<span className='line-clamp-3 break-all px-1.5 text-center text-[10px] text-gray-700'>{file.name || 'File'}</span>
+									)}
+									<button type='button' aria-label='Remove' onClick={() => removeStagedFile(id)} className='absolute right-1 top-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/60 text-xs text-white hover:bg-black/80'>
+										×
+									</button>
+								</div>
+							);
+						})}
 					</div>
 				)}
 				<ChatComposer
@@ -397,7 +561,35 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 					onSend={handleEnterSend}
 					onPaste={handlePaste}
 					leading={
-						<>
+						<div className='relative flex items-center'>
+							{showStickers && (
+								<div className='absolute bottom-full left-0 z-30 mb-2 grid w-56 grid-cols-4 gap-1 rounded-xl border border-gray-200 bg-white p-2 shadow-lg'>
+									{STICKERS.map((s) => (
+										<button
+											key={s}
+											type='button'
+											onClick={() => {
+												send(s, 'sticker');
+												setShowStickers(false);
+											}}
+											className='flex h-11 w-11 items-center justify-center rounded-lg text-2xl transition-transform hover:scale-110 hover:bg-purple-50'
+										>
+											{s}
+										</button>
+									))}
+								</div>
+							)}
+							<Button
+								variant='ghost'
+								size='icon'
+								type='button'
+								aria-label='Send sticker'
+								title='Send sticker'
+								onClick={() => setShowStickers((v) => !v)}
+								className={composerIconClass}
+							>
+								<Sticker className='h-5 w-5' />
+							</Button>
 							<DropdownMenu>
 								<DropdownMenuTrigger asChild>
 									<Button variant='ghost' size='icon' type='button' aria-label='Attach a file' title='Attach a file' className={composerIconClass}>
@@ -433,7 +625,7 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 									</Button>
 								</>
 							)}
-						</>
+						</div>
 					}
 					action={
 						recording ? (

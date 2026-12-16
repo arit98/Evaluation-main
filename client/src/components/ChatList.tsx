@@ -1,7 +1,8 @@
-import { CheckCheck, LogOut, MessageSquarePlus, Search } from 'lucide-react';
+import { CheckCheck, LogOut, MessageSquarePlus, Moon, Search, Sun } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useAuth } from '~/context/AuthContext';
+import { useTheme } from '~/context/ThemeContext';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
 import { formatListTime } from '~/utils/format';
@@ -73,6 +74,7 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 	const navigate = useNavigate();
 	const { chatId } = useParams();
 	const { logout } = useAuth();
+	const { theme, toggleTheme } = useTheme();
 	const [query, setQuery] = useState('');
 	const [filter, setFilter] = useState<Filter>('all');
 	const listRef = useRef<HTMLDivElement>(null);
@@ -97,6 +99,9 @@ const ChatList = ({ chats, loading, typing = {}, onNewChat }: ChatListProps) => 
 				<h1 className='flex-1 text-[22px] font-bold text-[#641368]'>Chats</h1>
 				<button type='button' aria-label='New chat' title='New chat' onClick={onNewChat} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<MessageSquarePlus size={22} />
+				</button>
+				<button type='button' aria-label='Toggle theme' title='Toggle theme' onClick={toggleTheme} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
+					{theme === 'dark' ? <Sun size={20} /> : <Moon size={20} />}
 				</button>
 				<button type='button' aria-label='Log out' title='Log out' onClick={logout} className='rounded-full p-2 text-gray-600 hover:bg-gray-100'>
 					<LogOut size={20} />

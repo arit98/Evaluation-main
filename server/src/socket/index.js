@@ -5,7 +5,7 @@ const env = require('../config/env');
 const { verifyToken } = require('../utils/token');
 const { findChatFor, otherParticipant } = require('../utils/chatAccess');
 const { setIO, userRoom, emitToUser, isOnline } = require('./realtime');
-const { createMessage, advanceStatus } = require('../services/messageService');
+const { createMessage, advanceStatus, toggleReaction, editMessage, deleteMessage } = require('../services/messageService');
 
 const MAX_LENGTH = 4000;
 
@@ -57,8 +57,9 @@ const setupSocket = (httpServer) => {
 				if (content.length > MAX_LENGTH) return reply({ ok: false, error: `Message is too long (max ${MAX_LENGTH} characters)` });
 				const chat = await findChatFor(payload.chatId, me);
 				if (!chat) return reply({ ok: false, error: 'Chat not found' });
+				const type = payload.type === 'sticker' ? 'sticker' : 'text';
 				// The receiver comes from the chat, never from the client
-				await createMessage({ chat, senderId: me, id: payload._id, content });
+				await createMessage({ chat, senderId: me, id: payload._id, content, type });
 				reply({ ok: true });
 			} catch (err) {
 				console.error('[socket] newMessage failed:', err.message);
@@ -88,6 +89,43 @@ const setupSocket = (httpServer) => {
 		};
 		socket.on('typing', typingHandler('typing'));
 		socket.on('stopTyping', typingHandler('stopTyping'));
+
+		socket.on('react_message', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const { reactions } = await toggleReaction({
+					messageId: payload.messageId,
+					userId: me,
+					emoji: payload.emoji,
+				});
+				reply({ ok: true, reactions });
+			} catch (err) {
+				console.error('[socket] react_message failed:', err.message);
+				reply({ ok: false, error: err.message || 'Could not update reaction' });
+			}
+		});
+
+		socket.on('edit_message', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const res = await editMessage({ messageId: payload.messageId, userId: me, content: payload.content });
+				reply({ ok: true, ...res });
+			} catch (err) {
+				console.error('[socket] edit_message failed:', err.message);
+				reply({ ok: false, error: err.message || 'Could not edit message' });
+			}
+		});
+
+		socket.on('delete_message', async (payload = {}, ack) => {
+			const reply = typeof ack === 'function' ? ack : () => {};
+			try {
+				const res = await deleteMessage({ messageId: payload.messageId, userId: me });
+				reply({ ok: true, ...res });
+			} catch (err) {
+				console.error('[socket] delete_message failed:', err.message);
+				reply({ ok: false, error: err.message || 'Could not delete message' });
+			}
+		});
 
 		socket.on('disconnect', async () => {
 			if (isOnline(me)) return; // another app of this person is still open

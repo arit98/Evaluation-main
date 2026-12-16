@@ -5,7 +5,7 @@ const HttpError = require('../utils/httpError');
 
 const UPLOAD_DIR = path.join(__dirname, '..', '..', 'uploads');
 const MAX_FILES = 6;
-const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_BYTES = 500 * 1024 * 1024;
 
 // Anything that a browser would run (html, svg, js) is not allowed: files are served from this origin
 const KIND_BY_MIME = (mime = '') =>
